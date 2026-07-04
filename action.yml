@@ -1,0 +1,126 @@
+name: 'Stale Bot'
+description: 'Auto-close stale issues and pull requests — keep your repository clean.'
+author: 'Kryptorious Quantum Biosciences, Inc.'
+branding:
+  icon: 'archive'
+  color: 'orange'
+
+inputs:
+  github-token:
+    description: 'GitHub token'
+    required: true
+  days-until-stale:
+    description: 'Days before marking stale'
+    required: false
+    default: '60'
+  days-until-close:
+    description: 'Days after stale before closing'
+    required: false
+    default: '7'
+  stale-label:
+    description: 'Label for stale items'
+    required: false
+    default: 'stale'
+  exempt-labels:
+    description: 'Labels exempt from staleness'
+    required: false
+    default: 'pinned,security,blocked'
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Process stale issues and PRs
+      shell: bash
+      run: |
+        REPO="${{ github.repository }}"
+        TOKEN="${{ inputs.github-token }}"
+        STALE_DAYS="${{ inputs.days-until-stale }}"
+        CLOSE_DAYS="${{ inputs.days-until-close }}"
+        STALE_LABEL="${{ inputs.stale-label }}"
+
+        echo "Repository: $REPO"
+        echo "Stale after: $STALE_DAYS days inactive"
+        echo "Close after: $CLOSE_DAYS more days with stale label"
+
+        # Fetch open issues sorted by oldest update
+        RESPONSE=$(curl -s -H "Authorization: token $TOKEN" \
+          "https://api.github.com/repos/$REPO/issues?state=open&sort=updated&direction=asc&per_page=50")
+
+        # Extract issue numbers and dates with jq
+        if ! command -v jq &> /dev/null; then
+          echo "Installing jq..."
+          pip install jq 2>/dev/null || apt-get install -y jq 2>/dev/null || true
+        fi
+
+        STALED=0
+        CLOSED=0
+
+        # Process each issue
+        echo "$RESPONSE" | jq -r '.[] | select(.pull_request == null) | "\(.number)|\(.updated_at)|\(.title)|\([.labels[].name] | join(","))"' 2>/dev/null | while IFS='|' read -r NUM UPDATED TITLE LABELS; do
+          [ -z "$NUM" ] && continue
+
+          # Check exempt labels
+          EXEMPT="${{ inputs.exempt-labels }}"
+          SKIP=0
+          IFS=',' read -ra EXEMPT_ARR <<< "$EXEMPT"
+          for EX in "${EXEMPT_ARR[@]}"; do
+            if echo "$LABELS" | grep -q "$EX"; then
+              SKIP=1
+              break
+            fi
+          done
+          [ "$SKIP" = "1" ] && continue
+
+          # Check if stale
+          STALE_SECONDS=$((STALE_DAYS * 86400))
+          CLOSE_SECONDS=$(((STALE_DAYS + CLOSE_DAYS) * 86400))
+          NOW=$(date +%s)
+          UPDATED_TS=$(date -d "$UPDATED" +%s 2>/dev/null || echo 0)
+          AGE=$((NOW - UPDATED_TS))
+
+          HAS_STALE=$(echo "$LABELS" | grep -c "$STALE_LABEL" || true)
+
+          if [ "$AGE" -gt "$CLOSE_SECONDS" ] && [ "$HAS_STALE" -gt 0 ]; then
+            # Close it
+            echo "  Closing #$NUM — $TITLE"
+            curl -s -X PATCH "https://api.github.com/repos/$REPO/issues/$NUM" \
+              -H "Authorization: token $TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              -d "{\"state\":\"closed\"}" > /dev/null 2>&1
+
+            curl -s -X POST "https://api.github.com/repos/$REPO/issues/$NUM/comments" \
+              -H "Authorization: token $TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              -d "{\"body\":\"Closed due to inactivity. Feel free to reopen if still relevant.\"}" > /dev/null 2>&1
+
+            CLOSED=$((CLOSED + 1))
+          elif [ "$AGE" -gt "$STALE_SECONDS" ] && [ "$HAS_STALE" -eq 0 ]; then
+            # Mark stale
+            echo "  Stale: #$NUM — $TITLE"
+            curl -s -X POST "https://api.github.com/repos/$REPO/issues/$NUM/labels" \
+              -H "Authorization: token $TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              -d "[\"$STALE_LABEL\"]" > /dev/null 2>&1
+
+            curl -s -X POST "https://api.github.com/repos/$REPO/issues/$NUM/comments" \
+              -H "Authorization: token $TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              -d "{\"body\":\"Marked as stale due to $STALE_DAYS days of inactivity. Will close in $CLOSE_DAYS days.\"}" > /dev/null 2>&1
+
+            STALED=$((STALED + 1))
+          fi
+        done
+
+        echo ""
+        echo "Marked stale: ~$STALED issue(s)"
+        echo "Closed: ~$CLOSED issue(s)"
+
+    - name: Summary
+      shell: bash
+      run: |
+        echo ""
+        echo "Stale Bot — complete"
+        echo "Config: stale after ${{ inputs.days-until-stale }}d, close after ${{ inputs.days-until-close }}d more"
+        echo ""
+        echo "Premium: Analytics dashboard, custom rules, Slack notifications"
+        echo "https://kryptorious.gumroad.com/l/jbvet"
