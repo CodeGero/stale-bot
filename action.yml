@@ -43,13 +43,13 @@ runs:
         echo "Close after: $CLOSE_DAYS more days with stale label"
 
         # Fetch open issues sorted by oldest update
-        RESPONSE=$(curl -s -H "Authorization: token $TOKEN" \
+        RESPONSE=$(curl -s -H "Authorization: Bearer $TOKEN" \
           "https://api.github.com/repos/$REPO/issues?state=open&sort=updated&direction=asc&per_page=50")
 
         # Extract issue numbers and dates with jq
         if ! command -v jq &> /dev/null; then
           echo "Installing jq..."
-          pip install jq 2>/dev/null || apt-get install -y jq 2>/dev/null || true
+          apt-get install -y jq 2>/dev/null || true
         fi
 
         STALED=0
@@ -84,12 +84,12 @@ runs:
             # Close it
             echo "  Closing #$NUM — $TITLE"
             curl -s -X PATCH "https://api.github.com/repos/$REPO/issues/$NUM" \
-              -H "Authorization: token $TOKEN" \
+              -H "Authorization: Bearer $TOKEN" \
               -H "Accept: application/vnd.github+json" \
               -d "{\"state\":\"closed\"}" > /dev/null 2>&1
 
             curl -s -X POST "https://api.github.com/repos/$REPO/issues/$NUM/comments" \
-              -H "Authorization: token $TOKEN" \
+              -H "Authorization: Bearer $TOKEN" \
               -H "Accept: application/vnd.github+json" \
               -d "{\"body\":\"Closed due to inactivity. Feel free to reopen if still relevant.\"}" > /dev/null 2>&1
 
@@ -98,18 +98,18 @@ runs:
             # Mark stale
             echo "  Stale: #$NUM — $TITLE"
             curl -s -X POST "https://api.github.com/repos/$REPO/issues/$NUM/labels" \
-              -H "Authorization: token $TOKEN" \
+              -H "Authorization: Bearer $TOKEN" \
               -H "Accept: application/vnd.github+json" \
               -d "[\"$STALE_LABEL\"]" > /dev/null 2>&1
 
             curl -s -X POST "https://api.github.com/repos/$REPO/issues/$NUM/comments" \
-              -H "Authorization: token $TOKEN" \
+              -H "Authorization: Bearer $TOKEN" \
               -H "Accept: application/vnd.github+json" \
               -d "{\"body\":\"Marked as stale due to $STALE_DAYS days of inactivity. Will close in $CLOSE_DAYS days.\"}" > /dev/null 2>&1
 
             STALED=$((STALED + 1))
           fi
-        done
+        done < <(echo "$RESPONSE" | jq -r '.[] | select(.pull_request == null) | "\(.number)|\(.updated_at)|\(.title)|\([.labels[].name] | join(","))"' 2>/dev/null)
 
         echo ""
         echo "Marked stale: ~$STALED issue(s)"
